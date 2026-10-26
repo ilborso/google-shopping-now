@@ -281,10 +281,23 @@ The Actor fails gracefully with descriptive messages for:
 
 | Scenario | Behavior |
 |----------|----------|
-| Missing API token | `Actor.fail()` with instructions to set `SCRAPE_DO_TOKEN` |
 | Missing query | `Actor.fail()` with instructions to provide a search query |
 | HTTP 429 (rate limit) | `Actor.fail()` with rate limit exceeded message |
 | HTTP 4xx/5xx errors | `Actor.fail()` with status code and response preview |
 | Network timeout | `Actor.fail()` with timeout duration |
 | Invalid JSON response | `Actor.fail()` with parse error details |
 | Empty results | Warning log with available response keys for debugging |
+
+## Google Ecosystem & Related Actors
+
+Looking for more specialized scrapers, APIs, or AI tools for the Google ecosystem? Explore the full suite of production-ready Actors on Apify:
+
+- **[Google Suite MCP Server](https://apify.com/ilborso/google-suite-mcp-server)** — Connect Claude Desktop, Cursor, Windsurf, Antigravity, and MCP-compatible AI agents directly to 9 live Google scraping and AI tools.
+- **[Google Maps Fast Scraper](https://apify.com/ilborso/google-maps-fast-scraper)** — Fast extraction of Google Maps places, local business profiles, ratings, reviews, contact details, and coordinates at scale.
+- **[Google Flights API](https://apify.com/ilborso/google-flights-api)** — Real-time flight search, airline ticket pricing, routes, schedules, layovers, and fare tracking from Google Flights.
+- **[Google Search AI Mode](https://apify.com/ilborso/google-search-ai-mode)** — Extract generative AI Overviews, synthesized answers, summaries, and source citations from Google Search AI Mode.
+- **[Google Search Fast Complete Result](https://apify.com/ilborso/google-search-fast-complete-result)** — Comprehensive Google SERP scraping: organic rankings, Knowledge Graph cards, featured snippets, and People Also Ask questions.
+- **[Google Shopping Now](https://apify.com/ilborso/google-shopping-now)** — Real-time product search, merchant pricing, discounts, seller ratings, reviews, and delivery details with clean, flat dataset output.
+- **[Google Trending Now](https://apify.com/ilborso/google-trending-now)** — Real-time trending searches and breakout keywords from Google Trends with optional Gemini AI marketing intelligence.
+- **[Google Trending Historical Data](https://apify.com/ilborso/google-trending-historical-data)** — Multi-year historical search trends, interest over time graphs, regional breakdowns, and related queries from Google Trends.
+- **[Gemini Flash Lite Latest](https://apify.com/ilborso/gemini-flash-lite-latest)** — Ultra-fast, cost-effective generative AI text generation, dataset enrichment, and extraction powered by Google Gemini Flash Lite.
