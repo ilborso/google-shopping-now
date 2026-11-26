@@ -8,7 +8,7 @@ Dataset di Apify esclusivamente i singoli elementi dell'array
 import asyncio
 import os
 import traceback
-from typing import Any, Dict, Optional
+from typing import Any, Dict, Optional, Tuple
 
 import httpx
 from apify import Actor
@@ -16,8 +16,105 @@ from apify import Actor
 # Scrape.do Google Shopping endpoint
 API_URL = "https://api.scrape.do/plugin/google/shopping"
 
-# Request configuration
+# Request and retry configuration
 REQUEST_TIMEOUT = 300  # seconds – Shopping queries can be slower
+MAX_RETRIES = 3  # up to 4 total attempts on transient Scrape.do errors
+RETRY_BACKOFF_SECONDS = 3.0  # exponential backoff base: 3s, 6s, 12s
+RETRYABLE_STATUS_CODES = frozenset({429, 500, 502, 503, 504})
+
+
+def _get_retry_delay(response: Optional[httpx.Response], attempt: int) -> float:
+    """Compute delay in seconds before the next retry attempt."""
+    if response is not None and response.status_code == 429:
+        retry_after = response.headers.get("retry-after")
+        if retry_after:
+            try:
+                parsed = float(retry_after)
+                if parsed > 0:
+                    return min(parsed, 60.0)
+            except ValueError:
+                pass
+    return RETRY_BACKOFF_SECONDS * (2 ** (attempt - 1))
+
+
+def _format_http_error(response: httpx.Response) -> str:
+    """Build a descriptive error message for an HTTP error response."""
+    if response.status_code == 429:
+        return (
+            "Scrape.do API returned HTTP 429 (Too Many Requests). "
+            "You have exceeded your rate limit. Please wait and try again."
+        )
+    body_preview = response.text[:1000] if response.text else "(empty body)"
+    return (
+        f"Scrape.do API returned HTTP {response.status_code}. "
+        f"Response: {body_preview}"
+    )
+
+
+async def _send_request_with_retries(
+    params: Dict[str, Any],
+) -> Tuple[Optional[httpx.Response], Optional[str]]:
+    """Send the GET request to Scrape.do with retries on transient errors."""
+    total_attempts = MAX_RETRIES + 1
+
+    async with httpx.AsyncClient() as client:
+        for attempt in range(1, total_attempts + 1):
+            Actor.log.info(
+                f"Step 4: Sending GET request (attempt {attempt}/{total_attempts}, "
+                f"timeout={REQUEST_TIMEOUT}s)..."
+            )
+            try:
+                response = await client.get(
+                    API_URL,
+                    params=params,
+                    timeout=REQUEST_TIMEOUT,
+                )
+            except (httpx.TimeoutException, httpx.NetworkError) as exc:
+                if isinstance(exc, httpx.TimeoutException):
+                    msg = (
+                        f"Request timed out after {REQUEST_TIMEOUT}s. "
+                        "The Scrape.do API did not respond in time."
+                    )
+                else:
+                    msg = f"Network error while contacting Scrape.do API: {exc}"
+                Actor.log.info(f"ERROR: {msg}")
+                Actor.log.info(f"Traceback:\n{traceback.format_exc()}")
+                if attempt < total_attempts:
+                    delay = _get_retry_delay(None, attempt)
+                    Actor.log.info(f"Retrying in {delay:.1f}s...")
+                    await asyncio.sleep(delay)
+                    continue
+                return None, msg
+            except Exception as exc:
+                msg = f"Unexpected error during HTTP request: {type(exc).__name__}: {exc}"
+                Actor.log.info(f"ERROR: {msg}")
+                Actor.log.info(f"Traceback:\n{traceback.format_exc()}")
+                return None, msg
+
+            Actor.log.info(f"Response received — HTTP {response.status_code}")
+            Actor.log.info(f"Response headers: {dict(response.headers)}")
+            Actor.log.info(f"Response body length: {len(response.text)} chars")
+
+            if response.status_code < 400:
+                return response, None
+
+            msg = _format_http_error(response)
+            Actor.log.info(f"ERROR: {msg}")
+            if response.status_code == 429:
+                Actor.log.info(f"Response body: {response.text[:1000]}")
+
+            if response.status_code in RETRYABLE_STATUS_CODES and attempt < total_attempts:
+                delay = _get_retry_delay(response, attempt)
+                Actor.log.info(
+                    f"Transient HTTP {response.status_code} from Scrape.do — "
+                    f"retrying in {delay:.1f}s..."
+                )
+                await asyncio.sleep(delay)
+                continue
+
+            return None, msg
+
+    return None, "Failed to get a response from Scrape.do API after retries."
 
 
 async def main() -> None:
@@ -119,62 +216,10 @@ async def main() -> None:
         safe_params = {k: v for k, v in params.items() if k != "token"}
         Actor.log.info(f"Query parameters (token hidden): {safe_params}")
 
-        # ── 4. Make the API request ─────────────────────────────────
-        Actor.log.info(f"Step 4: Sending GET request (timeout={REQUEST_TIMEOUT}s)...")
-
-        try:
-            async with httpx.AsyncClient() as client:
-                response = await client.get(
-                    API_URL,
-                    params=params,
-                    timeout=REQUEST_TIMEOUT,
-                )
-        except httpx.TimeoutException as exc:
-            msg = (
-                f"Request timed out after {REQUEST_TIMEOUT}s. "
-                "The Scrape.do API did not respond in time."
-            )
-            Actor.log.info(f"ERROR: {msg}")
-            Actor.log.info(f"Exception details: {exc}")
-            Actor.log.info(f"Traceback:\n{traceback.format_exc()}")
-            await Actor.fail(status_message=msg)
-            return
-        except httpx.NetworkError as exc:
-            msg = f"Network error while contacting Scrape.do API: {exc}"
-            Actor.log.info(f"ERROR: {msg}")
-            Actor.log.info(f"Traceback:\n{traceback.format_exc()}")
-            await Actor.fail(status_message=msg)
-            return
-        except Exception as exc:
-            msg = f"Unexpected error during HTTP request: {type(exc).__name__}: {exc}"
-            Actor.log.info(f"ERROR: {msg}")
-            Actor.log.info(f"Traceback:\n{traceback.format_exc()}")
-            await Actor.fail(status_message=msg)
-            return
-
-        Actor.log.info(f"Response received — HTTP {response.status_code}")
-        Actor.log.info(f"Response headers: {dict(response.headers)}")
-        Actor.log.info(f"Response body length: {len(response.text)} chars")
-
-        # Handle rate limiting (HTTP 429)
-        if response.status_code == 429:
-            msg = (
-                "Scrape.do API returned HTTP 429 (Too Many Requests). "
-                "You have exceeded your rate limit. Please wait and try again."
-            )
-            Actor.log.info(f"ERROR: {msg}")
-            Actor.log.info(f"Response body: {response.text[:1000]}")
-            await Actor.fail(status_message=msg)
-            return
-
-        if response.status_code >= 400:
-            body_preview = response.text[:1000] if response.text else "(empty body)"
-            msg = (
-                f"Scrape.do API returned HTTP {response.status_code}. "
-                f"Response: {body_preview}"
-            )
-            Actor.log.info(f"ERROR: {msg}")
-            await Actor.fail(status_message=msg)
+        # ── 4. Make the API request (with retries on transient errors) ──
+        response, error_msg = await _send_request_with_retries(params)
+        if response is None:
+            await Actor.fail(status_message=error_msg or "Scrape.do request failed.")
             return
 
         Actor.log.info(f"HTTP {response.status_code} — OK")
